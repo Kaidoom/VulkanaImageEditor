@@ -289,8 +289,19 @@ void VulkanCanvasRenderer::recordFrame(
     }
     resetStagingForFrame(frame.frameSlot);
     destroyDeferredTexturesForFrame(frame.frameSlot);
-    synchronizeTextures(frame.commandBuffer, scene, frame.frameSlot);
+    memoryPressure_ = false;
+    const auto failedLayer = synchronizeTextures(frame.commandBuffer, scene, frame.frameSlot);
     pruneTextures(scene, frame.frameSlot);
+    if (failedLayer) {
+        // Finish the acquired frame, including uploads already recorded. Never
+        // composite a partial document or allocate another texture for an error.
+        stats_.compositionError = "Insufficient graphics memory for "
+            + (failedLayer->empty() ? std::string("the canvas preview") : "‘" + std::string(*failedLayer) + "’")
+            + ". Zoom out or free GPU memory. Your document is intact.";
+        recordCanvasPass(scene, frame, true);
+        ++stats_.framesSubmitted;
+        return;
+    }
     try {
         recordComposition(scene, frame);
         stats_.compositionError.clear();
@@ -322,24 +333,41 @@ void VulkanCanvasRenderer::checkVk(VkResult result, const char* operation)
     }
 }
 
-std::uint32_t VulkanCanvasRenderer::findMemoryType(std::uint32_t typeBits,
-    VkMemoryPropertyFlags required) const
+VkResult VulkanCanvasRenderer::allocateResourceMemory(const VkMemoryRequirements& requirements,
+    VkMemoryPropertyFlags required, VkDeviceMemory& memory)
 {
     VkPhysicalDeviceMemoryProperties properties {};
     vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &properties);
+    VkMemoryAllocateInfo allocation {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.allocationSize = requirements.size;
+    std::optional<std::uint32_t> preferred, fallback;
     for (std::uint32_t index = 0; index < properties.memoryTypeCount; ++index) {
-        const bool supported = (typeBits & (1U << index)) != 0;
-        const bool hasFlags = (properties.memoryTypes[index].propertyFlags & required) == required;
-        if (supported && hasFlags) {
-            return index;
+        if (!(requirements.memoryTypeBits & (1U << index))) continue;
+        const auto& type = properties.memoryTypes[index];
+        if (!preferred && (type.propertyFlags & required) == required) preferred = index;
+        // Only ordinary system heaps, including device-accessible memory with
+        // no CPU mapping flags. Never relax mapping or coherency requirements.
+        constexpr VkMemoryPropertyFlags hostFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        if (!fallback && required == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+            && !(properties.memoryHeaps[type.heapIndex].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            && !(type.propertyFlags & ~hostFlags)) fallback = index;
+    }
+    if (!preferred) qFatal("No compatible Vulkan memory type found");
+    allocation.memoryTypeIndex = *preferred;
+    auto result = allocateMemory_(device_, &allocation, nullptr, &memory);
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+        memoryPressure_ = true;
+        if (fallback) {
+            allocation.memoryTypeIndex = *fallback;
+            result = allocateMemory_(device_, &allocation, nullptr, &memory);
         }
     }
-    qFatal("No compatible Vulkan memory type found");
-    return 0;
+    return result;
 }
 
 VulkanCanvasRenderer::BufferResource VulkanCanvasRenderer::createBuffer(VkDeviceSize size,
-    VkBufferUsageFlags usage, VkMemoryPropertyFlags memoryProperties) const
+    VkBufferUsageFlags usage, VkMemoryPropertyFlags memoryProperties)
 {
     BufferResource resource {.size = size};
     VkBufferCreateInfo bufferInfo {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -350,10 +378,7 @@ VulkanCanvasRenderer::BufferResource VulkanCanvasRenderer::createBuffer(VkDevice
 
     VkMemoryRequirements requirements {};
     vkGetBufferMemoryRequirements(device_, resource.buffer, &requirements);
-    VkMemoryAllocateInfo allocationInfo {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    allocationInfo.allocationSize = requirements.size;
-    allocationInfo.memoryTypeIndex = findMemoryType(requirements.memoryTypeBits, memoryProperties);
-    checkVk(vkAllocateMemory(device_, &allocationInfo, nullptr, &resource.memory), "allocate buffer memory");
+    checkVk(allocateResourceMemory(requirements, memoryProperties, resource.memory), "allocate buffer memory");
     checkVk(vkBindBufferMemory(device_, resource.buffer, resource.memory, 0), "bind buffer memory");
     return resource;
 }
@@ -591,6 +616,20 @@ VulkanCanvasRenderer::TextureResource VulkanCanvasRenderer::createTexture(core::
     VkFormat format, VkImageUsageFlags extraUsage)
 {
     TextureResource texture {.extent = extent, .bytesPerPixel = format==VK_FORMAT_R8_UNORM?1U:format==VK_FORMAT_R32G32B32A32_SFLOAT?16U:4U};
+    const auto failed = [&](VkResult result, const char* operation) -> TextureResource {
+        destroyTexture(texture);
+        // Sampled textures are optional for a clear-only frame. Swapchain
+        // initialization requires its storage target before rendering starts.
+        if (extraUsage == 0 && (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY)) {
+            memoryPressure_ = true;
+            if (stats_.compositionError.empty())
+                qCWarning(logVulkanCanvas) << "Unable to" << operation << extent.width << "x" << extent.height
+                                           << "VkResult" << result;
+            return {};
+        }
+        checkVk(result, operation);
+        return {};
+    };
     VkImageCreateInfo imageInfo {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
     imageInfo.format = format;
@@ -602,16 +641,20 @@ VulkanCanvasRenderer::TextureResource VulkanCanvasRenderer::createTexture(core::
     imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | extraUsage;
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    checkVk(vkCreateImage(device_, &imageInfo, nullptr, &texture.image), "create layer image");
+    if (const auto result = vkCreateImage(device_, &imageInfo, nullptr, &texture.image); result != VK_SUCCESS) {
+        texture.image = VK_NULL_HANDLE;
+        return failed(result, "create layer image");
+    }
 
     VkMemoryRequirements requirements {};
     vkGetImageMemoryRequirements(device_, texture.image, &requirements);
-    VkMemoryAllocateInfo allocationInfo {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    allocationInfo.allocationSize = requirements.size;
-    allocationInfo.memoryTypeIndex = findMemoryType(
-        requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    checkVk(vkAllocateMemory(device_, &allocationInfo, nullptr, &texture.memory), "allocate layer image memory");
-    checkVk(vkBindImageMemory(device_, texture.image, texture.memory, 0), "bind layer image memory");
+    if (const auto result = allocateResourceMemory(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            texture.memory); result != VK_SUCCESS) {
+        texture.memory = VK_NULL_HANDLE;
+        return failed(result, "allocate layer image memory");
+    }
+    if (const auto result = vkBindImageMemory(device_, texture.image, texture.memory, 0); result != VK_SUCCESS)
+        return failed(result, "bind layer image memory");
 
     VkImageViewCreateInfo viewInfo {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     viewInfo.image = texture.image;
@@ -622,14 +665,20 @@ VulkanCanvasRenderer::TextureResource VulkanCanvasRenderer::createTexture(core::
     viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     viewInfo.subresourceRange.levelCount = 1;
     viewInfo.subresourceRange.layerCount = 1;
-    checkVk(vkCreateImageView(device_, &viewInfo, nullptr, &texture.view), "create layer image view");
+    if (const auto result = vkCreateImageView(device_, &viewInfo, nullptr, &texture.view); result != VK_SUCCESS) {
+        texture.view = VK_NULL_HANDLE;
+        return failed(result, "create layer image view");
+    }
 
     VkDescriptorSetAllocateInfo descriptorInfo {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     descriptorInfo.descriptorPool = descriptorPool_;
     descriptorInfo.descriptorSetCount = 1;
     descriptorInfo.pSetLayouts = &descriptorSetLayout_;
-    checkVk(vkAllocateDescriptorSets(device_, &descriptorInfo, &texture.descriptorSet),
-        "allocate layer descriptor set");
+    if (const auto result = vkAllocateDescriptorSets(device_, &descriptorInfo, &texture.descriptorSet);
+        result != VK_SUCCESS) {
+        texture.descriptorSet = VK_NULL_HANDLE;
+        return failed(result, "allocate layer descriptor set");
+    }
 
     VkDescriptorImageInfo imageDescriptor {};
     imageDescriptor.sampler = sampler_;
@@ -751,19 +800,19 @@ void VulkanCanvasRenderer::uploadTextureRegions(VkCommandBuffer commandBuffer,
     texture.uploadedRevision = dirty.revision;
 }
 
-void VulkanCanvasRenderer::synchronizeSurface(VkCommandBuffer commandBuffer,
+bool VulkanCanvasRenderer::synchronizeSurface(VkCommandBuffer commandBuffer,
                                               const core::RasterSurface &surface, std::uint32_t frameSlot)
 {
     auto found = textures_.find(surface.id());
-    if (found != textures_.end() && found->second.extent != surface.extent()) {
+    if (found == textures_.end() || found->second.extent != surface.extent()) {
         // Submitted frames may still read the old image. Retire it using the
         // existing frame fences, never a device-wide idle wait.
         auto replacement = createTexture(surface);
-        deferredTextures_[frameSlot].push_back(std::move(found->second));
-        found->second = std::move(replacement);
+        if (!replacement.image) return false;
+        if (found != textures_.end())
+            deferredTextures_[frameSlot].push_back(std::move(found->second));
+        found = textures_.insert_or_assign(surface.id(), std::move(replacement)).first;
     }
-    if (found == textures_.end())
-        found = textures_.emplace(surface.id(), createTexture(surface)).first;
     auto &texture = found->second;
     auto dirty = surface.dirtySince(texture.uploadedRevision);
     if (texture.uploadedRevision == 0) {
@@ -838,16 +887,16 @@ void VulkanCanvasRenderer::synchronizeSurface(VkCommandBuffer commandBuffer,
     }
     if (!dirty.empty())
         uploadTextureRegions(commandBuffer, texture, surface, dirty, frameSlot);
+    return true;
 }
 
-void VulkanCanvasRenderer::synchronizeTextures(VkCommandBuffer commandBuffer, const CanvasScene &scene,
-                                               std::uint32_t frameSlot)
+std::optional<std::string_view> VulkanCanvasRenderer::synchronizeTextures(
+    VkCommandBuffer commandBuffer, const CanvasScene &scene, std::uint32_t frameSlot)
 {
     if (scene.pixelPreviewEnabled) {
-        if (const auto &surface = scene.pixelPreview) {
-            synchronizeSurface(commandBuffer, *surface, frameSlot);
-        }
-        return;
+        if (scene.pixelPreview && !synchronizeSurface(commandBuffer, *scene.pixelPreview, frameSlot))
+            return std::string_view{};
+        return std::nullopt;
     }
     for (const auto &layer : scene.document.layersBottomToTop) {
         if(scene.channelInspectionId && layer.id!=*scene.channelInspectionId
@@ -862,8 +911,9 @@ void VulkanCanvasRenderer::synchronizeTextures(VkCommandBuffer commandBuffer, co
         if (!raster.surface) {
             continue;
         }
-        synchronizeSurface(commandBuffer,*raster.surface,frameSlot);
+        if (!synchronizeSurface(commandBuffer,*raster.surface,frameSlot)) return layer.name;
     }
+    return std::nullopt;
 }
 
 void VulkanCanvasRenderer::pruneTextures(const CanvasScene& scene, std::uint32_t frameSlot)
@@ -897,7 +947,7 @@ void VulkanCanvasRenderer::pruneTextures(const CanvasScene& scene, std::uint32_t
         deferred.push_back(std::move(iterator->second));
         iterator = textures_.erase(iterator);
     }
-    const auto clearInactive=inactiveCacheClearGeneration_!=scene.inactiveCacheClearGeneration;
+    const auto clearInactive=memoryPressure_ || inactiveCacheClearGeneration_!=scene.inactiveCacheClearGeneration;
     inactiveCacheClearGeneration_=scene.inactiveCacheClearGeneration;
     const std::uint64_t budget=clearInactive?0:scene.textureCacheBudgetBytes;
     const auto bytes = [](const auto& texture) { return std::uint64_t(texture.extent.width) * texture.extent.height * texture.bytesPerPixel; };
@@ -925,7 +975,7 @@ void VulkanCanvasRenderer::destroyDeferredTexturesForFrame(std::uint32_t frameSl
 }
 
 void VulkanCanvasRenderer::recordCanvasPass(
-    const CanvasScene& scene, const VulkanFrameContext& frame)
+    const CanvasScene& scene, const VulkanFrameContext& frame, bool clearOnly)
 {
     const auto commandBuffer = frame.commandBuffer;
     VkClearValue clear {};
@@ -938,6 +988,10 @@ void VulkanCanvasRenderer::recordCanvasPass(
     beginInfo.clearValueCount = 1;
     beginInfo.pClearValues = &clear;
     vkCmdBeginRenderPass(commandBuffer, &beginInfo, VK_SUBPASS_CONTENTS_INLINE);
+    if (clearOnly) {
+        vkCmdEndRenderPass(commandBuffer);
+        return;
+    }
 
     VkViewport viewport {};
     viewport.width = static_cast<float>(frame.extent.width);

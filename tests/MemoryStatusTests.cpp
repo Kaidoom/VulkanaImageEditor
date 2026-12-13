@@ -26,7 +26,8 @@ int main(int argc, char** argv) {
 #endif
     constexpr std::uint64_t MiB = 1024ULL * 1024;
     int samples = 0;
-    u::MemoryStatusSnapshot value{512 * MiB, 3072 * MiB, 64 * MiB};
+    u::MemoryStatusSnapshot value{512 * MiB, 3072 * MiB, 64 * MiB,
+        imageeditor::render::GpuMemoryBudget{768 * MiB, 2048 * MiB}};
     QWidget host;
     auto* layout = new QHBoxLayout(&host);
     auto* memory = new u::MemoryStatusLabel([&] { ++samples; return value; }, &host);
@@ -36,15 +37,19 @@ int main(int argc, char** argv) {
     host.show();
     QTest::qWait(30);
     CHECK(samples == 1);
-    CHECK(memory->text() == "RAM 512.0 MiB · GPU cache 3.0 GiB");
+    CHECK(memory->text() == "RAM 512.0 MiB · VRAM 768.0 MiB / 2.0 GiB");
+    CHECK(memory->toolTip().contains("1.3 GiB remaining"));
+    CHECK(memory->toolTip().contains("GPU texture cache: 3.0 GiB"));
     CHECK(memory->toolTip().contains("not total VRAM"));
     CHECK(memory->toolTip().contains("64.0 MiB"));
     CHECK(memory->focusPolicy() == Qt::NoFocus);
     const auto hint = memory->sizeHint();
     value.residentBytes = 1536 * MiB;
+    value.gpu->budgetBytes = 512 * MiB; // The driver can lower the budget below current usage.
     QTest::qWait(1200);
     CHECK(samples >= 2 && samples <= 3);
-    CHECK(memory->text().startsWith("RAM 1.5 GiB"));
+    CHECK(memory->text() == "RAM 1.5 GiB · VRAM 768.0 MiB / 512.0 MiB");
+    CHECK(memory->toolTip().contains("0.0 MiB remaining"));
     CHECK(memory->sizeHint() == hint);
     PaintCounter counter;
     memory->installEventFilter(&counter);
@@ -56,9 +61,12 @@ int main(int argc, char** argv) {
     QTest::qWait(1200);
     CHECK(samples == hiddenSamples);
     value.residentBytes.reset();
+    value.gpu.reset();
     host.show();
     QCoreApplication::processEvents();
-    CHECK(memory->text().startsWith("RAM unavailable"));
+    CHECK(memory->text() == "RAM unavailable · VRAM unavailable");
+    CHECK(memory->toolTip().contains("GPU texture cache: 3.0 GiB"));
+    CHECK(!memory->toolTip().contains("remaining"));
     host.resize(130, 45);
     QCoreApplication::processEvents();
     CHECK(memory->width() < hint.width()); // Narrow bars can elide, not grow the window.

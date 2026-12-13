@@ -13,7 +13,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -45,7 +47,8 @@ struct VulkanFrameContext {
 // host backend instead.
 class VulkanCanvasRenderer final {
 public:
-    VulkanCanvasRenderer() = default;
+    explicit VulkanCanvasRenderer(PFN_vkAllocateMemory allocate = vkAllocateMemory)
+        : allocateMemory_(allocate) {}
     ~VulkanCanvasRenderer() = default;
 
     void initializeDevice(const VulkanDeviceContext& context);
@@ -56,6 +59,7 @@ public:
     bool pollInitialization(); // Nonblocking, called only by the owning GUI/render thread.
 
     [[nodiscard]] const RendererStats& stats() const noexcept { return stats_; }
+    [[nodiscard]] bool memoryPressure() const noexcept { return memoryPressure_; }
     [[nodiscard]] std::uint64_t pendingTextureReleases() const noexcept {
         std::uint64_t count=0;for(const auto& slot:deferredTextures_)count+=slot.size();return count;
     }
@@ -151,10 +155,10 @@ private:
     static_assert(sizeof(TransformPushConstants) == 96);
 
     static void checkVk(VkResult result, const char* operation);
-    [[nodiscard]] std::uint32_t findMemoryType(std::uint32_t typeBits,
-        VkMemoryPropertyFlags required) const;
+    VkResult allocateResourceMemory(const VkMemoryRequirements&, VkMemoryPropertyFlags,
+        VkDeviceMemory&);
     [[nodiscard]] BufferResource createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
-        VkMemoryPropertyFlags memoryProperties) const;
+        VkMemoryPropertyFlags memoryProperties);
     [[nodiscard]] StagingSlice reserveStaging(
         std::uint32_t frameSlot, VkDeviceSize size);
     void resetStagingForFrame(std::uint32_t frameSlot) noexcept;
@@ -178,18 +182,20 @@ private:
     void uploadTextureRegions(VkCommandBuffer commandBuffer, TextureResource& texture,
         const core::RasterSurface& surface, const core::DirtySet& dirty,
         std::uint32_t frameSlot);
-    void synchronizeTextures(VkCommandBuffer commandBuffer, const CanvasScene& scene,
+    [[nodiscard]] std::optional<std::string_view> synchronizeTextures(VkCommandBuffer commandBuffer, const CanvasScene& scene,
         std::uint32_t frameSlot);
-    void synchronizeSurface(VkCommandBuffer, const core::RasterSurface&, std::uint32_t frameSlot);
+    [[nodiscard]] bool synchronizeSurface(VkCommandBuffer, const core::RasterSurface&, std::uint32_t frameSlot);
     void pruneTextures(const CanvasScene& scene, std::uint32_t frameSlot);
     void destroyDeferredTexturesForFrame(std::uint32_t frameSlot);
-    void recordCanvasPass(const CanvasScene& scene, const VulkanFrameContext& frame);
+    void recordCanvasPass(const CanvasScene& scene, const VulkanFrameContext& frame, bool clearOnly = false);
     [[nodiscard]] LayerPushConstants layerPushConstants(const CanvasScene& scene,
         VkExtent2D targetExtent, const core::LayerSnapshot& layer,
         core::Extent2u layerExtent) const;
     [[nodiscard]] CanvasPushConstants canvasPushConstants(
         const CanvasScene& scene, VkExtent2D targetExtent) const;
 
+    PFN_vkAllocateMemory allocateMemory_;
+    bool memoryPressure_ {};
     VkDevice device_ {VK_NULL_HANDLE};
     VkPhysicalDevice physicalDevice_ {VK_NULL_HANDLE};
     std::uint64_t inactiveCacheClearGeneration_{};

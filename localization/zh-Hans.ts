@@ -6857,10 +6857,10 @@ Escape · 取消处理
       <translation>内存 %1</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
-    <message id="memory.status.label.1.gpu.cache.2">
-      <source>%1 · GPU cache %2</source>
+    <message id="memory.status.label.vram">
+      <source>VRAM %1</source>
       <extracomment>MemoryStatusLabel presentation. Keep placeholders and shortcut tokens unchanged. AI-assisted drafts welcome contributor review.</extracomment>
-      <translation>%1 · GPU 缓存 %2</translation>
+      <translation>VRAM %1</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
     <message id="memory.status.label.ram.1.os.reported.resident.memory.for.the.entire">
@@ -6875,10 +6875,10 @@ GPU 纹理缓存：%2 — 图层纹理，不是总显存。
 显示时每秒更新。</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
-    <message id="memory.status.label.ram.999.9.mib.gpu.cache.999.9.mib">
-      <source>RAM 999.9 MiB · GPU cache 999.9 MiB</source>
+    <message id="memory.status.label.vram.detail">
+      <source>VRAM %1 — Estimated editor usage / current driver budget. %2 remaining.</source>
       <extracomment>MemoryStatusLabel presentation. Keep placeholders and shortcut tokens unchanged. AI-assisted drafts welcome contributor review.</extracomment>
-      <translation>内存 999.9 MiB · GPU 缓存 999.9 MiB</translation>
+      <translation>VRAM %1 — 编辑器的估计用量 / 驱动程序当前分配的预算。剩余 %2。</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
   </context>

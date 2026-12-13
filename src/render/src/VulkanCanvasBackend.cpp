@@ -123,6 +123,7 @@ bool VulkanCanvasBackend::render(const CanvasScene& scene)
     VkCommandBufferBeginInfo beginInfo {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     checkVk(vkBeginCommandBuffer(frame.commandBuffer, &beginInfo), "begin canvas command buffer");
+    const bool previouslyAvailable = renderer_.stats().compositionError.empty();
     if(presentationProbe_) {
         // Exercise the same attachment, synchronization and WSI path without
         // loading or compiling any artwork shaders. Pipeline compilation can
@@ -142,10 +143,11 @@ bool VulkanCanvasBackend::render(const CanvasScene& scene)
     const bool retentionChanged=scene.inactiveCacheClearGeneration!=lastCacheClearGeneration_
         ||scene.textureCacheBudgetBytes<lastTextureBudget_;
     lastCacheClearGeneration_=scene.inactiveCacheClearGeneration;lastTextureBudget_=scene.textureCacheBudgetBytes;
-    // Explicit clearing/lower retention must reclaim retired allocations even
-    // if the user stops interacting immediately. Drain exactly one slot cycle
-    // through existing fences, then return to demand-driven idle rendering.
-    if(retentionChanged&&renderer_.pendingTextureReleases())cacheDrainFrames_=kFrameSlotCount;
+    // Retire old zoom levels through the normal frame fences under pressure.
+    // Retry a failed upload after one slot cycle, without a busy retry loop.
+    const bool lowMemory = renderer_.memoryPressure() && previouslyAvailable;
+    if ((retentionChanged || lowMemory) && renderer_.pendingTextureReleases())
+        cacheDrainFrames_ = kFrameSlotCount;
     checkVk(vkEndCommandBuffer(frame.commandBuffer), "end canvas command buffer");
 
     // Reset only after acquisition and command recording succeeded. Resetting
@@ -178,6 +180,8 @@ bool VulkanCanvasBackend::render(const CanvasScene& scene)
     if (presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR) {
         instance->presentQueued(&window_);
         ++presentQueuedFrames_;
+        if (lowMemory && !renderer_.stats().compositionError.empty() && window_.onStatusMessage)
+            window_.onStatusMessage(QString::fromStdString(renderer_.stats().compositionError));
         if(graphicsStartupAttempt_&&!startupConfirmationScheduled_) {
             // Leave the startup marker in place until the compositor has had
             // time to import the first real canvas buffer. A fatal WSI error
@@ -312,7 +316,13 @@ VulkanCanvasBackend::DeviceCandidate VulkanCanvasBackend::choosePhysicalDevice()
         if(previouslyRejected||std::find(rejectedDevices_.begin(),rejectedDevices_.end(),device)!=rejectedDevices_.end()) {
             descriptor.availability=GraphicsDeviceAvailability::StartupCheckFailed;continue;
         }
-        if (!hasDeviceExtension(device, VK_KHR_SWAPCHAIN_EXTENSION_NAME)
+        const auto extensions = deviceExtensions(device);
+        const auto supports = [&](const char* name) {
+            return std::any_of(extensions.begin(), extensions.end(), [name](const auto& available) {
+                return std::strcmp(available.extensionName, name) == 0;
+            });
+        };
+        if (!supports(VK_KHR_SWAPCHAIN_EXTENSION_NAME)
             || !hasUsableSwapchain(device)) {
             continue;
         }
@@ -355,6 +365,9 @@ VulkanCanvasBackend::DeviceCandidate VulkanCanvasBackend::choosePhysicalDevice()
         candidates.back()={
             .physicalDevice=device,.properties=properties,
             .graphicsQueueFamily=graphicsFamily,.presentQueueFamily=presentFamily,.score=score,
+            .supportsMemoryBudget = properties.apiVersion >= VK_API_VERSION_1_1
+                && window_.vulkanInstance()->apiVersion() >= QVersionNumber(1, 1)
+                && supports(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME),
         };
         descriptor.automaticScore=score;descriptor.availability=GraphicsDeviceAvailability::Available;
     }
@@ -413,17 +426,18 @@ bool VulkanCanvasBackend::createDevice(const DeviceCandidate& candidate)
         queueInfos.push_back(presentInfo);
     }
 
-    const char* extensions[] {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    const char* extensions[] {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
     VkDeviceCreateInfo deviceInfo {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     deviceInfo.queueCreateInfoCount = static_cast<std::uint32_t>(queueInfos.size());
     deviceInfo.pQueueCreateInfos = queueInfos.data();
-    deviceInfo.enabledExtensionCount = 1;
+    deviceInfo.enabledExtensionCount = candidate.supportsMemoryBudget ? 2 : 1;
     deviceInfo.ppEnabledExtensionNames = extensions;
     const auto result=vkCreateDevice(physicalDevice_,&deviceInfo,nullptr,&device_);
     if(result!=VK_SUCCESS) {
         device_=VK_NULL_HANDLE;qCWarning(logVulkanHost)<<"Cannot initialize Vulkan device"<<candidate.properties.deviceName<<result;
         return false;
     }
+    supportsMemoryBudget_ = candidate.supportsMemoryBudget;
     firstSwapchainForDevice_=true;cacheDrainFrames_=0;
     vkGetDeviceQueue(device_, graphicsQueueFamily_, 0, &graphicsQueue_);
     vkGetDeviceQueue(device_, presentQueueFamily_, 0, &presentQueue_);
@@ -774,8 +788,7 @@ VkCompositeAlphaFlagBitsKHR VulkanCanvasBackend::chooseCompositeAlpha(
     return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 }
 
-bool VulkanCanvasBackend::hasDeviceExtension(
-    VkPhysicalDevice device, const char* extension) const
+std::vector<VkExtensionProperties> VulkanCanvasBackend::deviceExtensions(VkPhysicalDevice device) const
 {
     auto extensionEnumeration = detail::enumerateVulkanValues<VkExtensionProperties>(
         [device](auto* count, auto* extensions) {
@@ -784,10 +797,26 @@ bool VulkanCanvasBackend::hasDeviceExtension(
         });
     logEnumerationRetries("Vulkan device extensions", extensionEnumeration.attempts);
     checkVk(extensionEnumeration.result, "get Vulkan device extensions");
-    const auto& extensions = extensionEnumeration.values;
-    return std::any_of(extensions.cbegin(), extensions.cend(), [extension](const auto& available) {
-        return std::strcmp(available.extensionName, extension) == 0;
-    });
+    return std::move(extensionEnumeration.values);
+}
+
+std::optional<GpuMemoryBudget> VulkanCanvasBackend::gpuMemoryBudget() const
+{
+    // Keep this query out of stats(), which also runs on the frame path.
+    if (!device_ || !supportsMemoryBudget_) return std::nullopt;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 properties {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+    properties.pNext = &budget;
+    vkGetPhysicalDeviceMemoryProperties2(physicalDevice_, &properties);
+    GpuMemoryBudget total;
+    const auto& memory = properties.memoryProperties;
+    for (std::uint32_t i = 0; i < memory.memoryHeapCount; ++i) {
+        if (!(memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
+        total.usageBytes += budget.heapUsage[i];
+        total.budgetBytes += budget.heapBudget[i];
+    }
+    if (!total.budgetBytes) return std::nullopt;
+    return total;
 }
 
 bool VulkanCanvasBackend::hasUsableSwapchain(VkPhysicalDevice device) const

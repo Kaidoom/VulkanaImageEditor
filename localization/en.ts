@@ -4572,8 +4572,8 @@ Merged Visible samples the visible document. Active Layer samples its adjusted/c
       <source>RAM %1</source>
       <extracomment>MemoryStatusLabel presentation. Keep placeholders and shortcut tokens unchanged. AI-assisted drafts welcome contributor review.</extracomment>
     </message>
-    <message id="memory.status.label.1.gpu.cache.2">
-      <source>%1 · GPU cache %2</source>
+    <message id="memory.status.label.vram">
+      <source>VRAM %1</source>
       <extracomment>MemoryStatusLabel presentation. Keep placeholders and shortcut tokens unchanged. AI-assisted drafts welcome contributor review.</extracomment>
     </message>
     <message id="memory.status.label.ram.1.os.reported.resident.memory.for.the.entire">
@@ -4583,8 +4583,8 @@ Upload staging: %3 — reserved transfer buffers; may overlap RAM accounting. Th
 Updated once per second while visible.</source>
       <extracomment>MemoryStatusLabel presentation. Keep placeholders and shortcut tokens unchanged. AI-assisted drafts welcome contributor review.</extracomment>
     </message>
-    <message id="memory.status.label.ram.999.9.mib.gpu.cache.999.9.mib">
-      <source>RAM 999.9 MiB · GPU cache 999.9 MiB</source>
+    <message id="memory.status.label.vram.detail">
+      <source>VRAM %1 — Estimated editor usage / current driver budget. %2 remaining.</source>
       <extracomment>MemoryStatusLabel presentation. Keep placeholders and shortcut tokens unchanged. AI-assisted drafts welcome contributor review.</extracomment>
     </message>
   </context>

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "imageeditor/render/RendererStats.hpp"
 #include <QLabel>
 #include <QTimer>
 #include <cstdint>
@@ -10,6 +11,7 @@ namespace imageeditor::ui {
 struct MemoryStatusSnapshot {
     std::optional<std::uint64_t> residentBytes;
     std::uint64_t textureCacheBytes{}, stagingBytes{};
+    std::optional<render::GpuMemoryBudget> gpu;
 };
 
 // A low-frequency readout only: sampling must never render or build caches.
@@ -27,6 +29,6 @@ private:
     void sample();
     Sampler sampler_;
     QTimer timer_;
-    QString ramText_;
+    QString vramText_;
 };
 }

@@ -2939,7 +2939,7 @@ void MainWindow::createStatusBar(bool showCanvasFps)
     rightLayout->addWidget(new MemoryStatusLabel([this] {
         const auto stats = canvasWindow_->rendererStats();
         return MemoryStatusSnapshot{platform::processResidentMemoryBytes(),
-                                    stats.textureCacheBytes, stats.stagingCapacityBytes};
+                                    stats.textureCacheBytes, stats.stagingCapacityBytes, canvasWindow_->gpuMemoryBudget()};
     }, right));
     rightLayout->addWidget(zoomStatus_);
     statusBar()->addPermanentWidget(new StatusReadouts(statusBar(), documentStatus_, toolContextStatus_, right),1);

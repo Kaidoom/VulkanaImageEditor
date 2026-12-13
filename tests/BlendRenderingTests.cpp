@@ -71,8 +71,9 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugReport(VkDebugReportFlagsEXT,
 bool linearTestTarget=false;
 class OffscreenCanvas {
 public:
-    explicit OffscreenCanvas(bool validation, VkExtent2D targetExtent = {96,80})
-        : targetExtent_(targetExtent)
+    explicit OffscreenCanvas(bool validation, VkExtent2D targetExtent = {96,80},
+        PFN_vkAllocateMemory allocateMemory = vkAllocateMemory)
+        : renderer_(allocateMemory), targetExtent_(targetExtent)
     {
         try { initialize(validation); }
         catch (...) { destroy(); throw; }
@@ -504,6 +505,57 @@ struct Review {
         if (!image.isNull()) check(image.save(qEnvironmentVariable("IMAGEEDITOR_BLEND_REVIEW")),"save blend review sheet");
     }
 };
+
+// Simulate pressure only for this renderer. No need to exhaust the desktop GPU.
+unsigned refuseAllocations = 0;
+VKAPI_ATTR VkResult VKAPI_CALL allocateUnderPressure(VkDevice device, const VkMemoryAllocateInfo* info,
+    const VkAllocationCallbacks* callbacks, VkDeviceMemory* memory)
+{
+    if (refuseAllocations) {
+        --refuseAllocations;
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    return vkAllocateMemory(device, info, callbacks, memory);
+}
+
+void textureAllocationRecovery(bool validation)
+{
+    OffscreenCanvas gpu(validation, OffscreenCanvas::extent, allocateUnderPressure);
+    c::Document document({{96,80},96});
+    const auto old = patterned({96,80},false);
+    auto previous = sceneFor(document);
+    previous.pixelPreviewEnabled = true;
+    previous.pixelPreview = old;
+    const auto original = gpu.render(previous);
+
+    check(document.insertLayer(0, c::Layer::raster("Zoomed layer", patterned({96,80},true))),
+        "insert texture recovery fixture");
+    auto scene = sceneFor(document);
+    scene.retainedSources.emplace_back(old);
+    const auto revision = document.revision();
+    refuseAllocations = 8;
+    const auto unavailable = gpu.render(scene);
+    check(gpu.stats().compositionError.find("Zoomed layer") != std::string::npos,
+        "failed layer is identified");
+    check(gpu.stats().textureCacheEntries == 0 && gpu.stats().inactiveTextureEvictions == 1,
+        "failed allocation leaves no cache entry and retires inactive textures");
+    check(unavailable != original && unavailable == gpu.render(scene),
+        "persistent pressure submits clear frames without stale artwork");
+    refuseAllocations = 0;
+    const auto recovered = gpu.render(scene);
+    check(gpu.stats().compositionError.empty() && recovered != unavailable && document.revision() == revision,
+        "recovery clears the warning and leaves the document untouched");
+    verify(document,scene,recovered,"recovered texture");
+
+    // On discrete GPUs an alternate heap can service the same request.
+    // Unified-memory GPUs may need a second frame instead.
+    refuseAllocations = 1;
+    auto preview = gpu.render(previous);
+    check(!refuseAllocations, "preview upload encountered the injected failure");
+    if (!gpu.stats().compositionError.empty()) preview = gpu.render(previous);
+    check(preview == original && gpu.stats().compositionError.empty(),
+        "preview survives device-local allocation failure without losing pixels");
+}
 
 void presentationPrecision(OffscreenCanvas& gpu)
 {
@@ -1633,9 +1685,10 @@ int main(int argc, char** argv)
 {
     bool validation = false, benchmark = false, adjustments = false, crop = false, filters = false,effects=false,masks=false,clipping=false,adjustmentLayers=false,encoded=false;
     QString psdFixture;
-    bool fillOpacity=false,channels=false,symmetry=false;
+    bool fillOpacity=false,channels=false,symmetry=false,texturePressure=false;
     for (int i = 1; i < argc; ++i) {
         if (std::string_view(argv[i]) == "--validation") validation = true;
+        if (std::string_view(argv[i]) == "--texture-pressure") texturePressure = true;
         if (std::string_view(argv[i]) == "--fill-opacity") fillOpacity = true;
         if (std::string_view(argv[i]) == "--channels") channels = true;
         if (std::string_view(argv[i]) == "--brush-symmetry") symmetry = true;
@@ -1656,6 +1709,7 @@ int main(int argc, char** argv)
     QCoreApplication::setApplicationName("VulkanaBlendRenderingTests");
     try {
         if(!psdFixture.isEmpty())comparePsdCanvas(psdFixture,validation);
+        else if (texturePressure) textureAllocationRecovery(validation);
         else if (benchmark && effects) bevelBenchmarks(validation);
         else if (benchmark && adjustmentLayers) adjustmentLayerBenchmarks(validation);
         else if (benchmark && clipping) clippingBenchmarks(validation);
@@ -1708,6 +1762,7 @@ int main(int argc, char** argv)
         std::cerr << "Blend rendering test aborted: " << error.what() << '\n';
     }
     if (failures) std::cerr << failures << " blend-rendering checks failed\n";
+    else if (texturePressure) std::cout << "Vulkan texture allocation failure and recovery passed\n";
     else if (benchmark) std::cout << "Optional 4K/5K blend benchmark and cache/upload assertions passed\n";
     else if(symmetry) std::cout << "Vulkan brush symmetry: reflected cursors, placement, tool/context isolation and cache reuse passed\n";
     else if(masks) std::cout << "Vulkan layer masks: CPU agreement, fractional/projective coverage, styles, disable, source upload and idle reuse passed\n";

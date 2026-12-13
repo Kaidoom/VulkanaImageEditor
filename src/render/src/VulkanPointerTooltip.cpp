@@ -25,6 +25,7 @@ void VulkanCanvasRenderer::preparePointerTooltip(const CanvasScene& scene, const
         || texture.extent.height < needed.height) {
         destroyTexture(texture);
         texture = createTexture(core::Extent2u {std::bit_ceil(needed.width), std::bit_ceil(needed.height)});
+        if (!texture.image) return;
         ++stats_.pointerTooltipTextureAllocations;
     }
     if (texture.uploadedRevision == pointerTooltipCache_.revision()) return;

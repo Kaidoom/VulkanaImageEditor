@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 
 class QExposeEvent;
 class QFocusEvent;
@@ -212,6 +213,7 @@ public:
 
     [[nodiscard]] const CanvasScene& scene() const noexcept { return scene_; }
     [[nodiscard]] RendererStats rendererStats() const;
+    [[nodiscard]] std::optional<GpuMemoryBudget> gpuMemoryBudget() const;
     [[nodiscard]] double zoom() const noexcept { return scene_.viewport.zoom(); }
     [[nodiscard]] core::Vec2d documentPositionForLogical(
         QPointF logicalPosition) const noexcept;

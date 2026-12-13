@@ -6801,10 +6801,10 @@ Birleşik Görünür belgeyi örnekler. Etkin Katman diğer katmanlar olmadan ay
       <translation>RAM %1</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
-    <message id="memory.status.label.1.gpu.cache.2">
-      <source>%1 · GPU cache %2</source>
+    <message id="memory.status.label.vram">
+      <source>VRAM %1</source>
       <extracomment>MemoryStatusLabel presentation. Keep placeholders and shortcut tokens unchanged. AI-assisted drafts welcome contributor review.</extracomment>
-      <translation>%1 · GPU önbelleği %2</translation>
+      <translation>VRAM %1</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
     <message id="memory.status.label.ram.1.os.reported.resident.memory.for.the.entire">
@@ -6819,10 +6819,10 @@ Aktarım tamponları: %3 — RAM hesabına dahil olabilir. Bu sayılar toplanmam
 Görünürken saniyede bir güncellenir.</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
-    <message id="memory.status.label.ram.999.9.mib.gpu.cache.999.9.mib">
-      <source>RAM 999.9 MiB · GPU cache 999.9 MiB</source>
+    <message id="memory.status.label.vram.detail">
+      <source>VRAM %1 — Estimated editor usage / current driver budget. %2 remaining.</source>
       <extracomment>MemoryStatusLabel presentation. Keep placeholders and shortcut tokens unchanged. AI-assisted drafts welcome contributor review.</extracomment>
-      <translation>RAM 999.9 MiB · GPU önbelleği 999.9 MiB</translation>
+      <translation>VRAM %1 — Düzenleyicinin tahmini kullanımı / sürücünün geçerli bütçesi. Kalan %2.</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
   </context>

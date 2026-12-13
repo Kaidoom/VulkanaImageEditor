@@ -6802,10 +6802,10 @@ Visível mesclado usa o documento visível. Camada ativa usa aparência ajustada
       <translation>RAM %1</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
-    <message id="memory.status.label.1.gpu.cache.2">
-      <source>%1 · GPU cache %2</source>
+    <message id="memory.status.label.vram">
+      <source>VRAM %1</source>
       <extracomment>MemoryStatusLabel presentation. Keep placeholders and shortcut tokens unchanged. AI-assisted drafts welcome contributor review.</extracomment>
-      <translation>%1 · cache GPU %2</translation>
+      <translation>VRAM %1</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
     <message id="memory.status.label.ram.1.os.reported.resident.memory.for.the.entire">
@@ -6820,10 +6820,10 @@ Transferências: %3 — buffers reservados; podem estar incluídos na RAM. Não 
 Atualiza a cada segundo enquanto visível.</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
-    <message id="memory.status.label.ram.999.9.mib.gpu.cache.999.9.mib">
-      <source>RAM 999.9 MiB · GPU cache 999.9 MiB</source>
+    <message id="memory.status.label.vram.detail">
+      <source>VRAM %1 — Estimated editor usage / current driver budget. %2 remaining.</source>
       <extracomment>MemoryStatusLabel presentation. Keep placeholders and shortcut tokens unchanged. AI-assisted drafts welcome contributor review.</extracomment>
-      <translation>RAM 999.9 MiB · cache GPU 999.9 MiB</translation>
+      <translation>VRAM %1 — Uso estimado do editor / orçamento atual do driver. Restam %2.</translation>
       <translatorcomment>AI-assisted draft; native-speaker review pending.</translatorcomment>
     </message>
   </context>

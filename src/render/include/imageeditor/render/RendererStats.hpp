@@ -5,6 +5,12 @@
 
 namespace imageeditor::render {
 
+// A driver estimate for this process on the canvas device. The budget
+// includes current usage and can change as other processes allocate memory.
+struct GpuMemoryBudget {
+    std::uint64_t usageBytes{}, budgetBytes{};
+};
+
 struct RendererStats {
     std::uint32_t maximumImageDimension2D {0};
     std::string compositionError;

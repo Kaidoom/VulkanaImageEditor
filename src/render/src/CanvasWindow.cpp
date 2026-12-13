@@ -680,6 +680,11 @@ void CanvasWindow::cancelTextInput()
     }
 }
 
+std::optional<GpuMemoryBudget> CanvasWindow::gpuMemoryBudget() const
+{
+    return backend_ ? backend_->gpuMemoryBudget() : std::nullopt;
+}
+
 RendererStats CanvasWindow::rendererStats() const
 {
     auto stats = backend_ ? backend_->stats() : RendererStats {};

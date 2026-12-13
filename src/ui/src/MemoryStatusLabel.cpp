@@ -35,17 +35,26 @@ MemoryStatusLabel::MemoryStatusLabel(Sampler sampler, QWidget* parent)
 void MemoryStatusLabel::sample() {
     const auto value = sampler_();
     const auto ram = value.residentBytes ? memorySize(*value.residentBytes) : i18n::text("memory.status.label.unavailable");
-    ramText_ = i18n::text("memory.status.label.ram.1").arg(ram);
-    const auto text = i18n::text("memory.status.label.1.gpu.cache.2").arg(ramText_, memorySize(value.textureCacheBytes));
-    if (text != this->text()) setText(text);
-    const auto detail = i18n::text("memory.status.label.ram.1.os.reported.resident.memory.for.the.entire")
+    auto detail = i18n::text("memory.status.label.ram.1.os.reported.resident.memory.for.the.entire")
         .arg(ram, memorySize(value.textureCacheBytes), memorySize(value.stagingBytes));
+    auto usage = i18n::text("memory.status.label.unavailable");
+    if (value.gpu) {
+        const auto [used, budget] = *value.gpu;
+        usage = QStringLiteral("%1 / %2").arg(memorySize(used), memorySize(budget));
+        const auto remaining = budget > used ? budget - used : 0;
+        detail.prepend(i18n::text("memory.status.label.vram.detail").arg(usage, memorySize(remaining)) + '\n');
+    }
+    vramText_ = i18n::text("memory.status.label.vram").arg(usage);
+    const auto text = i18n::text("memory.status.label.ram.1").arg(ram) + QStringLiteral(" · ") + vramText_;
+    if (text != this->text()) setText(text);
     if (toolTip() != detail) setToolTip(detail);
 }
 QSize MemoryStatusLabel::sizeHint() const {
     // Stable width prevents changing measurements from shifting adjacent zoom.
-    return {fontMetrics().horizontalAdvance(i18n::text("memory.status.label.ram.999.9.mib.gpu.cache.999.9.mib")) + 16,
-            QLabel::sizeHint().height()};
+    const auto size = QStringLiteral("1023.9 MiB");
+    const auto full = i18n::text("memory.status.label.ram.1").arg(size) + QStringLiteral(" · ")
+        + i18n::text("memory.status.label.vram").arg(size + QStringLiteral(" / ") + size);
+    return {fontMetrics().horizontalAdvance(full) + 16, QLabel::sizeHint().height()};
 }
 QSize MemoryStatusLabel::minimumSizeHint() const { return {0, sizeHint().height()}; }
 void MemoryStatusLabel::showEvent(QShowEvent* event) {
@@ -60,7 +69,7 @@ void MemoryStatusLabel::hideEvent(QHideEvent* event) {
 void MemoryStatusLabel::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     const auto full = fontMetrics().horizontalAdvance(text()) <= contentsRect().width();
-    const auto visible = fontMetrics().elidedText(full ? text() : ramText_, Qt::ElideRight, contentsRect().width());
+    const auto visible = fontMetrics().elidedText(full ? text() : vramText_, Qt::ElideRight, contentsRect().width());
     style()->drawItemText(&painter, contentsRect(), int(alignment()), palette(), isEnabled(), visible, QPalette::WindowText);
 }
 }

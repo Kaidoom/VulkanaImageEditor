@@ -385,7 +385,10 @@ int main(int argc, char **argv) {
           CHECK(after.framesSubmitted == stats.framesSubmitted);
           CHECK(after.uploadedBytes == stats.uploadedBytes);
           auto *memory = window.findChild<QLabel *>("MemoryStatus");
-          CHECK(memory && memory->isVisible() && memory->text().contains("GPU cache"));
+          CHECK(memory && memory->isVisible() && memory->text().contains("VRAM"));
+          CHECK(memory && memory->toolTip().contains("GPU texture cache"));
+          if (canvas->gpuMemoryBudget())
+            CHECK(memory && memory->text().contains(" / "));
           if (const auto screenshot = qEnvironmentVariable("VULKANA_MEMORY_STATUS_PREVIEW"); !screenshot.isEmpty())
             CHECK(window.statusBar()->grab().save(screenshot));
           std::cout << "Memory status idle frame delta "

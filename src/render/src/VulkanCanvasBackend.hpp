@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace imageeditor::render {
@@ -35,6 +36,7 @@ public:
     [[nodiscard]] bool render(const CanvasScene& scene);
     bool pollInitialization(){return renderer_.pollInitialization();}
     const std::vector<GraphicsDeviceInfo>& graphicsDevices() const { return graphicsDevices_; }
+    [[nodiscard]] std::optional<GpuMemoryBudget> gpuMemoryBudget() const;
     [[nodiscard]] RendererStats stats() const
     {
         auto result = renderer_.stats();
@@ -73,6 +75,7 @@ private:
         std::uint32_t graphicsQueueFamily {0};
         std::uint32_t presentQueueFamily {0};
         int score {-1};
+        bool supportsMemoryBudget {};
     };
 
     static void checkVk(VkResult result, const char* operation);
@@ -90,7 +93,7 @@ private:
     [[nodiscard]] VkExtent2D chooseSurfaceExtent(const VkSurfaceCapabilitiesKHR& capabilities) const;
     [[nodiscard]] VkCompositeAlphaFlagBitsKHR chooseCompositeAlpha(
         const VkSurfaceCapabilitiesKHR& capabilities) const;
-    [[nodiscard]] bool hasDeviceExtension(VkPhysicalDevice device, const char* extension) const;
+    [[nodiscard]] std::vector<VkExtensionProperties> deviceExtensions(VkPhysicalDevice device) const;
     [[nodiscard]] bool hasUsableSwapchain(VkPhysicalDevice device) const;
 
     CanvasWindow& window_;
@@ -98,6 +101,7 @@ private:
     std::vector<GraphicsDeviceInfo> graphicsDevices_;
     std::string selectedDeviceId_,selectedDeviceName_;
     bool preferredDeviceUnavailable_{}, fallbackReported_{};
+    bool supportsMemoryBudget_ {};
     std::uint64_t lastCacheClearGeneration_{}, lastTextureBudget_{512ULL*1024*1024};
     unsigned cacheDrainFrames_{};
     std::vector<VkPhysicalDevice> rejectedDevices_;
