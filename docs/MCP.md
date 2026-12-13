@@ -63,7 +63,9 @@ imageeditor --mcp --mcp-socket /absolute/private-directory/editor.sock --skip-ne
 vulkana-mcp --socket /absolute/private-directory/editor.sock
 ```
 
-The socket's immediate parent must belong to the current user and have permissions `0700`. A missing immediate parent is created with those permissions if its parent already exists. Symlink parents, relative/overlong paths, and conflicting endpoint paths are rejected. Existing socket paths are never removed or replaced automatically; verify that no editor is using an endpoint before manually removing a stale socket after a crash. Stop/normal shutdown removes only the endpoint resources owned by that listener; a replacement belonging to another listener is preserved.
+The socket's immediate parent must belong to the current user and have permissions `0700`. A missing immediate parent is created with those permissions if its parent already exists. Symlink parents, relative or overlong paths, and conflicting endpoints are rejected. A normal shutdown removes only the listener's own endpoint.
+
+After a crash on Linux, start MCP again as usual. Manual start, automatic startup and `--mcp` all check the chosen endpoint under its lock. Vulkana reclaims a leftover socket only when it matches the private listener binding and the operating system explicitly refuses the connection. A live listener, an unknown socket or an inconclusive check leaves the endpoint untouched. If a conflict persists, check for another running editor or choose another endpoint in Advanced Settings. Idle clients have no inactivity timeout.
 
 On Windows, MCP uses named pipes with current-user access control. Custom names use letters, numbers, dots, underscores and hyphens, optionally prefixed with `\\.\pipe\`; remote pipe paths are rejected.
 

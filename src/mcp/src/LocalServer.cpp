@@ -40,6 +40,58 @@ bool fail(QString* error, const QString& message)
     if (error) *error = message;
     return false;
 }
+#ifdef Q_OS_LINUX
+bool connectionRefused(const QByteArray& path)
+{
+    sockaddr_un address {};
+    if (path.size() >= qsizetype(sizeof(address.sun_path))) return false;
+    address.sun_family = AF_UNIX;
+    std::memcpy(address.sun_path, path.constData(), std::size_t(path.size()));
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+    // A full backlog, timeout or permissions failure cannot prove the listener is gone.
+    const bool refused = ::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) < 0
+        && errno == ECONNREFUSED;
+    ::close(fd);
+    return refused;
+}
+
+// Called only while holding the endpoint lock. Vulkana publishes a second
+// hard link to a private Qt binding. A dead socket alone is never sufficient.
+bool recoverCrashedListener(const QString& path, const struct stat& existing)
+{
+    if (!S_ISSOCK(existing.st_mode) || existing.st_uid != ::geteuid()
+        || (existing.st_mode & 0077) || existing.st_nlink != 2) return false;
+
+    const auto sameSocket = [&](const QByteArray& name) {
+        struct stat current {};
+        return ::lstat(name.constData(), &current) == 0 && S_ISSOCK(current.st_mode)
+            && current.st_dev == existing.st_dev && current.st_ino == existing.st_ino
+            && current.st_uid == ::geteuid() && !(current.st_mode & 0077);
+    };
+    const auto endpoint = QFile::encodeName(path);
+    const auto parent = QFileInfo(path).absoluteDir();
+    const auto candidates = parent.entryList({QStringLiteral(".listener-??????")},
+        QDir::Dirs | QDir::Hidden | QDir::NoSymLinks | QDir::CaseSensitive);
+    for (const auto& candidate : candidates) {
+        const auto directory = QFile::encodeName(parent.filePath(candidate));
+        struct stat info {};
+        if (::lstat(directory.constData(), &info) != 0 || !S_ISDIR(info.st_mode)
+            || info.st_uid != ::geteuid() || (info.st_mode & 0777) != 0700) continue;
+        const auto binding = directory + "/socket";
+        if (!sameSocket(binding)) continue;
+        if (!connectionRefused(binding) || !sameSocket(binding) || !sameSocket(endpoint)) return false;
+        if (::unlink(endpoint.constData()) != 0) return false;
+        // Only remove the matching binding and an empty directory. Never
+        // recursively delete files from a directory left by another process.
+        if (sameSocket(binding) && ::unlink(binding.constData()) == 0)
+            (void)::rmdir(directory.constData());
+        qCInfo(lcMcpServer) << "Recovered stale MCP endpoint after unclean shutdown" << path;
+        return true;
+    }
+    return false;
+}
+#endif
 }
 QString defaultSocketPath()
 {
@@ -131,10 +183,14 @@ bool LocalServer::listen(const QString& input, QString* error)
     // With access options Qt binds a temporary socket and renames it, which
     // would otherwise replace an existing endpoint. Never steal that pathname.
     struct stat existing {};
-    if (::lstat(QFile::encodeName(path).constData(), &existing) == 0 || errno != ENOENT)
-        return fail(error, "MCP endpoint already exists or cannot be inspected. Check for a running editor or remove a confirmed stale socket manually.");
+    if (::lstat(QFile::encodeName(path).constData(), &existing) == 0) {
+#ifdef Q_OS_LINUX
+        if (!recoverCrashedListener(path, existing))
 #endif
-#ifdef Q_OS_UNIX
+            return fail(error, "MCP endpoint is in use or belongs to another listener. Check for a running editor or choose another endpoint.");
+    } else if (errno != ENOENT) {
+        return fail(error, "Cannot inspect MCP endpoint: " + QString::fromLocal8Bit(std::strerror(errno)));
+    }
     // Qt owns only a private binding. Publish a hard link atomically, without
     // replacing anything. Closing Qt cannot unlink somebody else's replacement
     // at the public endpoint; we remove that entry only if its inode is ours.

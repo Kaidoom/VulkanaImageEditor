@@ -52,8 +52,8 @@ private:
 };
 
 // The Unix socket's parent must belong to this user, have mode0700, and not be
-// a symlink. A missing immediate parent is created privately. Existing endpoints
-// are never unlinked by startup, including endpoints left by a crashed process.
+// a symlink. A missing immediate parent is created privately. Only listen()
+// can reclaim a verified, unresponsive Vulkana socket under the endpoint lock.
 [[nodiscard]] bool prepareSocketDirectory(const QString& path, QString* error = nullptr);
 // Pure validation for preferences; never creates/deletes endpoint resources.
 [[nodiscard]] QString validateEndpoint(const QString&);

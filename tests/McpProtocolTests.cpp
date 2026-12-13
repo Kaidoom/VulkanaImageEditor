@@ -12,6 +12,9 @@
 #include <QUuid>
 #include <iostream>
 #include <stdexcept>
+#ifdef Q_OS_LINUX
+#include <unistd.h>
+#endif
 
 namespace mcp = imageeditor::mcp;
 namespace {
@@ -242,6 +245,58 @@ void transport()
     CHECK(!server.listen(unsafe + "/editor.sock", &error));
 #endif
 }
+#ifdef Q_OS_LINUX
+void crashRecovery()
+{
+    QTemporaryDir directory;
+    const auto path = endpoint(directory, "editor");
+    const auto parent = QFileInfo(path).absoluteDir();
+    const auto bindings = [&] {
+        return parent.entryList({".listener-*"}, QDir::Dirs | QDir::Hidden);
+    };
+    mcp::ToolRegistry registry;
+    mcp::LocalServer server(registry, "test");
+    QProcess editor;
+    editor.start(QCoreApplication::applicationFilePath(), {"--hold-listener", path});
+    CHECK(editor.waitForReadyRead(5000));
+    CHECK(editor.readLine() == "ready\n");
+    CHECK(!server.listen(path)); // A competing start cannot take over a running editor.
+    const auto old = bindings();
+    CHECK(old.size() == 1);
+    editor.kill();
+    CHECK(editor.waitForFinished(5000));
+    CHECK(QFileInfo::exists(path) && QFileInfo::exists(path + ".lock"));
+    QString error;
+    CHECK(server.listen(path, &error));
+    CHECK(error.isEmpty() && bindings().size() == 1 && bindings() != old);
+    QLocalSocket client;
+    client.connectToServer(path);
+    CHECK(spin([&] { return server.connected(); }));
+    client.write(rpc(1, "initialize", initializeParams()) + '\n');
+    CHECK(spin([&] { return client.canReadLine(); }));
+    CHECK(QJsonDocument::fromJson(client.readLine()).object().contains("result"));
+    server.close();
+    CHECK(!QFileInfo::exists(path) && bindings().isEmpty());
+
+    // Protect a live listener even if its lock is missing, and leave an
+    // unrelated dead socket alone when its private binding is absent.
+    QTemporaryDir privateDir(parent.filePath(".listener-XXXXXX"));
+    QLocalServer other;
+    other.setSocketOptions(QLocalServer::UserAccessOption);
+    CHECK(other.listen(privateDir.filePath("socket")));
+    CHECK(::link(QFile::encodeName(other.fullServerName()).constData(), QFile::encodeName(path).constData()) == 0);
+    CHECK(!server.listen(path) && QFileInfo::exists(path));
+    QLocalSocket live;
+    live.connectToServer(path);
+    CHECK(live.waitForConnected(1000));
+    other.close();
+    CHECK(!server.listen(path) && QFileInfo::exists(path));
+    CHECK(QFile::remove(path));
+    CHECK(server.listen(path));
+    server.close();
+}
+#endif
+
 void bridge(const QString& executable)
 {
     if (executable.isEmpty()) return;
@@ -280,6 +335,16 @@ void bridge(const QString& executable)
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
+#ifdef Q_OS_LINUX
+    if (app.arguments().size() == 3 && app.arguments()[1] == "--hold-listener") {
+        mcp::ToolRegistry registry;
+        mcp::LocalServer server(registry, "test");
+        if (!server.listen(app.arguments()[2])) return 1;
+        std::cout << "ready" << std::endl;
+        return app.exec();
+    }
+    crashRecovery();
+#endif
     registryAndProtocol();
     transport();
     bridge(app.arguments().size() > 1 ? app.arguments()[1] : QString());
