@@ -1,4 +1,5 @@
 #include "imageeditor/platform/AvailableMemory.hpp"
+#include "imageeditor/render/CanvasWindow.hpp"
 #include "imageeditor/ui/MainWindow.hpp"
 #include "imageeditor/ui/MemoryStatusLabel.hpp"
 #include "imageeditor/core/ScalarRasterSurface.hpp"
@@ -80,6 +81,22 @@ int main(int argc, char** argv) {
     auto* status = window.findChild<QLabel*>("MemoryStatus");
     CHECK(status && status->isVisible());
     CHECK(status && status->text().startsWith("RAM "));
+    auto* zoom = window.findChild<QLabel*>("ZoomStatus");
+    imageeditor::render::CanvasWindow* canvas = nullptr;
+    for (auto* w : QGuiApplication::allWindows())
+        if (auto* found = dynamic_cast<imageeditor::render::CanvasWindow*>(w)) canvas = found;
+    CHECK(zoom && canvas);
+    if (status && zoom && canvas) {
+        const auto memoryRect = status->geometry();
+        const auto zoomRect = zoom->geometry();
+        for (const int percent : {99, 100, 999, 1000, 6400, 1, 75}) {
+            canvas->setZoomAt(percent / 100.0, {});
+            QCoreApplication::processEvents();
+            CHECK(zoom->text() == QString::number(percent) + '%');
+            CHECK(zoom->contentsRect().width() >= zoom->fontMetrics().horizontalAdvance(zoom->text()));
+            CHECK(zoom->geometry() == zoomRect && status->geometry() == memoryRect);
+        }
+    }
     const auto* document = window.editorSession().document();
     const auto revision = document ? document->revision() : 0;
     const auto undo = window.editorSession().history().undoDepth();

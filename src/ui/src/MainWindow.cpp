@@ -2924,9 +2924,13 @@ void MainWindow::createStatusBar(bool showCanvasFps)
     toolContextStatus_->setContentsMargins(8, 0, 8, 0);
     toolContextStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     toolContextStatus_->setMinimumWidth(0);
-    zoomStatus_ = new QLabel;
     documentStatus_->setContentsMargins(8, 0, 8, 0);
+    zoomStatus_ = new QLabel;
+    zoomStatus_->setObjectName(QStringLiteral("ZoomStatus"));
+    zoomStatus_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     zoomStatus_->setContentsMargins(8, 0, 8, 0);
+    // Reserve four digits through 6400% so zooming never shifts the memory readout.
+    zoomStatus_->setFixedWidth(zoomStatus_->fontMetrics().horizontalAdvance(QStringLiteral("8888%")) + 16);
     auto* right = new QWidget;
     auto* rightLayout = new QHBoxLayout(right);
     rightLayout->setContentsMargins(0,0,0,0);
