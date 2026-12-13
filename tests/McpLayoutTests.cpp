@@ -98,6 +98,7 @@ void independentRepetition()
     const auto tree=f.doc().tree();const auto history=f.session().history().undoDepth();const auto selected=f.session().layerSelectionState();
     const auto result=f.request("vulkana_layers_repeat",{{"layerIds",QJsonArray{source,raster}},{"mode","linear"},{"copies",2},{"stepX",20},{"stepY",30}});
     const auto roots=result["layerIds"].toArray();CHECK(roots.size()==2 && result["instances"].toArray().size()==2);
+    CHECK(f.session().layerSelectionState()==selected);
     CHECK(f.session().history().undoDepth()==history+1);
     for(int i=0;i<roots.size();++i) {
         const auto id=roots[i].toString().toULongLong();const auto* copy=f.doc().tree().container(id);CHECK(copy);
@@ -117,7 +118,7 @@ void independentRepetition()
     }
     CHECK(f.layer(raster).localToDocument.m02==10 && f.layer(shape).localToDocument.m02==30);
     CHECK(f.session().undo());CHECK(f.doc().tree()==tree && f.session().layerSelectionState()==selected);
-    CHECK(f.session().redo());CHECK(f.session().selectedLayers().size()==2);
+    CHECK(f.session().redo());CHECK(f.session().layerSelectionState()==selected);
 }
 void radialAndGuards()
 {

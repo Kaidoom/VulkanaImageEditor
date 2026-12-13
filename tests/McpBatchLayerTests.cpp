@@ -62,7 +62,7 @@ void mixedCreationIsOneUndo()
         CHECK(f.doc().layers()[std::size_t(i+1)].id == ids[i].toString().toULongLong());
         CHECK(i==3 ? items[i].toObject()["geometry"].isNull() : items[i].toObject()["geometry"].isObject());
     }
-    CHECK(f.session().activeLayer() == ids[3].toString().toULongLong() && f.session().selectedLayers().size() == 4);
+    CHECK(f.session().layerSelectionState() == originalSelection);
     CHECK(f.session().history().undoDepth() == history + 1 && f.doc().selection() == pixelSelection);
     CHECK(std::get<c::RasterLayer>(f.doc().layer(originalId)->payload).surface == originalSource && originalSource->revision() == originalSourceRevision);
     const auto arc = f.request("vulkana_layer_get",{{"layerId",ids[2]}})["shape"].toObject();
@@ -71,6 +71,7 @@ void mixedCreationIsOneUndo()
     CHECK(f.doc().tree() == originalTree && f.session().layerSelectionState() == originalSelection);
     CHECK(f.doc().selection() == pixelSelection && f.doc().layers().size() == 1);
     CHECK(f.session().redo());
+    CHECK(f.session().layerSelectionState() == originalSelection);
     CHECK(f.doc().layers().size() == 5 && f.session().history().undoDepth() == history + 1);
     const auto rasterId = ids[0].toString().toULongLong();
     CHECK(c::PreparedRasterSampler(*f.doc().layer(rasterId)).sample({6,8}) == (c::Rgba8{255,0,0,128}));
@@ -183,8 +184,7 @@ void hierarchicalCreationAndForwardReferences()
     if(ids.size()!=entries.size() || results.size()!=entries.size()) return;
     const auto target = [&](const char* ref) { return refs[QLatin1String(ref)].toString().toULongLong(); };
     CHECK(refs["caption"] == ids[0] && refs["root"] == ids[1] && refs["base"] == ids[4]);
-    CHECK((f.session().selectedLayers() == std::vector<c::LayerId>{target("root")}));
-    CHECK(f.session().activeLayer() == target("root") && f.session().history().undoDepth() == history+1);
+    CHECK(f.session().layerSelectionState() == selection && f.session().history().undoDepth() == history+1);
     const auto* card = f.doc().tree().container(target("card"));
     const auto* clip = f.doc().tree().container(target("clip"));
     CHECK(card && clip);
@@ -202,6 +202,7 @@ void hierarchicalCreationAndForwardReferences()
     CHECK(f.session().undo() && f.doc().tree() == tree && f.session().layerSelectionState() == selection);
     CHECK(std::get<c::RasterLayer>(f.doc().layers().front().payload).surface == original);
     CHECK(f.session().redo() && f.doc().tree().container(target("root")));
+    CHECK(f.session().layerSelectionState() == selection);
     QTemporaryDir files; const auto path=files.filePath("hierarchy.vulkana");
     CHECK(u::saveProject(path,f.doc())); const auto read=u::loadProject(path); CHECK(read);
     if(read) CHECK(read.document->tree()==f.doc().tree() && !read.metadata.contains("refs"));
@@ -268,9 +269,13 @@ void hierarchyIndicesAndCompactResponses()
     CHECK(compact.contains("documentId") && compact.contains("revision") && !compact.contains("layers") && !compact.contains("geometry"));
     const auto single=f.request("vulkana_layer_create",{{"kind","text"},{"text",QJsonObject{{"text","No geometry requested"}}},{"response","ids"}});
     CHECK(single.contains("layerId") && single.contains("revision") && !single.contains("geometry"));
+    f.request("vulkana_layer_select",{{"layerIds",QJsonArray{ids[0],ids[2]}}});
+    const auto prior = f.session().layerSelectionState();
     QJsonArray many; for(int i=0;i<256;++i) many.append(pixel());
     const auto small=f.request("vulkana_layers_create",{{"layers",many},{"response","ids"}});
     CHECK(small["layerIds"].toArray().size()==256 && !small.contains("layers"));
+    QCoreApplication::processEvents();
+    CHECK(f.session().layerSelectionState() == prior);
     CHECK(QJsonDocument(small).toJson(QJsonDocument::Compact).size() < 8192);
     const auto empty=f.request("vulkana_layers_create",{{"layers",QJsonArray{QJsonObject{{"kind","folder"},{"ref","only"}}}},{"response","ids"}});
     CHECK(!empty.contains("layers") && empty["refs"].toObject().contains("only"));

@@ -198,7 +198,7 @@ void McpController::registerLayoutTools()
             require(!hasChange || applied, "Layout could not be committed; query current state before retrying");
             return withResponse(result(applied),prepared.response);
         });
-    add("vulkana_layers_repeat", "Create editable linear or radial repetitions of explicit layers/containers. copies counts NEW copies; originals remain unchanged. Each repetition treats selected items as one motif. Same-parent items form ordered copy blocks above the highest selected sibling; cross-parent copies stay above their own source siblings. Linear requires stepX/stepY. Radial requires centerX/centerY/angleStep in clockwise degrees; rotateCopies defaults true, false orbits the motif center while preserving orientation. Keeps masks/effects/group structure and independent raster pixels. One undo step; selects the new root items. Maximum 128 repetitions, 1024 resulting leaves, 4096 tree items and 256 MiB copied data.",
+    add("vulkana_layers_repeat", "Create editable linear or radial repetitions of explicit layers/containers. copies counts NEW copies; originals remain unchanged. Each repetition treats selected items as one motif. Same-parent items form ordered copy blocks above the highest selected sibling; cross-parent copies stay above their own source siblings. Linear requires stepX/stepY. Radial requires centerX/centerY/angleStep in clockwise degrees; rotateCopies defaults true, false orbits the motif center while preserving orientation. Keeps masks/effects/group structure and independent raster pixels. One undo step. Preserves the current layer selection. Maximum 128 repetitions, 1024 resulting leaves, 4096 tree items and 256 MiB copied data.",
         {{"layerIds",ids},{"mode",choice({"linear","radial"})},{"copies",integer(1,maximumCopies)},
             {"stepX",number(-1000000,1000000)},{"stepY",number(-1000000,1000000)},
             {"centerX",number(-1000000,1000000)},{"centerY",number(-1000000,1000000)},
@@ -308,8 +308,7 @@ void McpController::registerLayoutTools()
                         })}});
                     response["layers"] = layers;
                 }
-                c::LayerSelectionState after{newIds,newIds.back(),newIds.back()};
-                return PreparedOperation{std::make_unique<c::LayerStructureCommand>("Repeat layers",document(),std::move(tree),std::vector<c::LayerId>{},std::move(added),session().layerSelectionState(),std::move(after)),std::move(response)};
+                return PreparedOperation{std::make_unique<c::LayerStructureCommand>("Repeat layers",document(),std::move(tree),std::vector<c::LayerId>{},std::move(added)),std::move(response)};
             });
             const bool applied = execute(std::move(prepared.command));
             require(applied, "Repetition could not be committed; query current state before retrying");

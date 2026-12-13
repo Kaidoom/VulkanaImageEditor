@@ -7,6 +7,7 @@
 #include "imageeditor/core/LayerTransform.hpp"
 #include "NativeGraphicsStartup.hpp"
 #include <QApplication>
+#include <QImage>
 #include <QJsonDocument>
 #include <QSettings>
 #include <QStandardPaths>
@@ -47,8 +48,10 @@ struct Fixture {
 void argumentAndSelectionFeedback()
 {
     Fixture f;
+    const auto initial = f.session().layerSelectionState();
     const auto first = f.create("raster", {{"name", "First"}, {"width", 8}, {"height", 8}});
     const auto second = f.create("raster", {{"name", "Second"}, {"width", 8}, {"height", 8}});
+    CHECK(f.session().layerSelectionState() == initial);
     const auto revision = f.doc().revision();
     const auto history = f.session().history().undoDepth();
     const auto missing = f.request("vulkana_layer_create", {}, true)["error"].toObject()["message"].toString();
@@ -161,7 +164,45 @@ void creationAndHistory()
     const auto oldSelection = f.session().layerSelectionState();
     const auto duplicate = f.request("vulkana_layer_duplicate", {{"layerIds", QJsonArray{text}}})["layerIds"].toArray();
     CHECK(duplicate.size() == 1 && duplicate[0] != text);
+    CHECK(f.session().layerSelectionState() == oldSelection);
+    CHECK(std::holds_alternative<c::TextLayer>(f.layer(duplicate[0].toString()).payload));
     CHECK(f.session().undo()); CHECK(f.session().layerSelectionState() == oldSelection);
+    CHECK(f.session().redo()); CHECK(f.session().layerSelectionState() == oldSelection);
+}
+
+void addedLayersPreserveEditingTarget()
+{
+    Fixture f;
+    f.session().setActiveLayer(std::nullopt);
+    const auto target = f.create("raster", {{"width", 16}, {"height", 16}});
+    CHECK(!f.session().activeLayer() && f.session().selectedLayers().empty());
+    f.request("vulkana_layer_mask", {{"layerId",target},{"operation","reveal_all"}});
+    f.request("vulkana_layer_select", {{"layerIds",QJsonArray{target}},{"target","mask"}});
+    const auto before = f.session().layerSelectionState();
+    const auto preserved = [&] {
+        CHECK(f.session().layerSelectionState() == before && f.session().editingLayerMask());
+    };
+    const auto next = f.create("shape");
+    preserved();
+    QTemporaryDir files;
+    const auto path = files.filePath("import.png");
+    QImage image(8, 8, QImage::Format_RGBA8888);
+    image.fill(Qt::red);
+    CHECK(image.save(path));
+    const auto imported = f.request("vulkana_import_layer", {{"path",path}})["layerId"].toString();
+    CHECK(f.doc().containsLayer(imported.toULongLong()));
+    preserved();
+    CHECK(f.session().undo()); preserved();
+    CHECK(f.session().redo()); preserved();
+    const auto group = f.request("vulkana_layer_group", {{"layerIds",QJsonArray{next,imported}},{"kind","folder"}})["layerId"].toString();
+    preserved();
+    f.request("vulkana_layer_reparent", {{"layerIds",QJsonArray{imported}},{"index",0}});
+    preserved();
+    // An explicit selection made after the edit must also survive undo/redo.
+    f.request("vulkana_layer_select", {{"layerIds",QJsonArray{group}}});
+    const auto updated = f.session().layerSelectionState();
+    CHECK(f.session().undo() && f.session().layerSelectionState() == updated);
+    CHECK(f.session().redo() && f.session().layerSelectionState() == updated);
 }
 
 void shapesTransformsAndGroups()
@@ -264,7 +305,7 @@ int main(int argc, char** argv)
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
-    argumentAndSelectionFeedback(); compactInspectionAndCreationGeometry(); creationAndHistory(); shapesTransformsAndGroups(); masksAndStyles();
+    argumentAndSelectionFeedback(); compactInspectionAndCreationGeometry(); creationAndHistory(); addedLayersPreserveEditingTarget(); shapesTransformsAndGroups(); masksAndStyles();
     std::cout << "MCP layer checks: " << failures << " failures\n";
     return failures ? 1 : 0;
 }

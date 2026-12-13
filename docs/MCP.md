@@ -136,6 +136,11 @@ returns `changed:false`. Neither operation changes the document revision or undo
 history. Queries and file exports can also return `changed:false` on success;
 inspect their image, path or other result fields.
 
+Creating, importing, duplicating, repeating, grouping or reparenting layers
+preserves the editor's current layer selection and mask target. Use the returned
+`layerId`, `layerIds` or `refs` to edit new items directly. Call
+`vulkana_layer_select` only when you intend to change the selection in the editor.
+
 ### Recovering from argument errors
 
 Schema validation and explicitly separated preparation phases reject invalid
@@ -196,7 +201,7 @@ The live `tools/list` schemas are the authoritative argument reference. The tabl
 | `vulkana_document_activate` | Explicitly activate `documentId`. |
 | `vulkana_document_save` | Save native `.vulkana` to absolute `path`. Existing files require `overwrite:true`. |
 | `vulkana_document_close` | Close the active document. Unsaved changes require explicit `discardChanges:true`; save first to retain them. |
-| `vulkana_import_layer` | Import a static raster image using absolute `path`, optional `name`. Adds and selects a new layer; keeps existing layers and pixel selection. |
+| `vulkana_import_layer` | Import a static raster image using absolute `path` and optional `name`. Returns the new `layerId` and preserves the layer and pixel selections. |
 | `vulkana_canvas_resize` | `width`, `height`, optional `x`, `y` defining the new boundary in old canvas coordinates. No resampling. |
 | `vulkana_canvas_view` | `operation`: `fit`, `reset` (100%), or `set` with `zoom`, `centerX`, `centerY`. View only. |
 | `vulkana_canvas_preview` | MCP PNG image, optional `maxSize` (32–2048, default 1024 for both qualities), `quality` (`overview` by default, or `exact`), and `background` (`checkerboard` by default, `transparent`, `white` or `black`). |
@@ -224,7 +229,7 @@ File destinations must be absolute and their parent directory must already exist
 | `vulkana_layer_select` | `layerIds`, optional `target`: `content` or `mask`. Mask target requires one layer with a mask. |
 | `vulkana_layer_rename` | `layerId`, `name`. |
 | `vulkana_layer_delete` | Delete `layerIds`, including container descendants; undoable. Cannot delete the last content layer. |
-| `vulkana_layer_duplicate` | Duplicate `layerIds`; preserves editable payloads and selects the copies. |
+| `vulkana_layer_duplicate` | Duplicate `layerIds`, preserving editable content. Returns the new root `layerIds`. |
 | `vulkana_layer_reparent` | Move `layerIds` to optional `parentId` and sibling `index`; omitted parent is the document root. Cycles are rejected. |
 | `vulkana_layer_group` | Group `layerIds` with `kind`: `folder`, `group` or `clipping_group`, optional `name`. Structural compatibility is validated. Returns the new `layerId` and logical `geometry`; `response:"ids"` omits geometry. |
 | `vulkana_layer_ungroup` | Dissolve container `layerId`, preserving children and effective visibility. |
@@ -293,9 +298,7 @@ references to persistent IDs. The default `response:"geometry"` also includes a
 matching `layers` array of `{layerId, geometry}` objects. `response:"ids"` skips
 that array and optional geometry measurement while retaining document/revision/
 changed metadata, IDs and references. Single-layer creation accepts the same
-response option. Newly created roots become selected; children of a newly created
-selected container are not selected separately. The last selected root in input
-order becomes primary. Undo restores the previous selection.
+response option. Both forms of creation leave the current layer selection in place.
 
 For example, create a group and its caption together:
 
@@ -383,7 +386,7 @@ the highest selected sibling, preserving each motif's stacking order. When
 targets have different parents, each copy stays above its own source sibling.
 Every copy retains its parent and complete subtree. Raster pixels are independent;
 editable text/shapes, masks, effects and group kinds are retained. All copies form
-one undo step and become selected; undo restores the previous selection. The
+one undo step and leave the current selection in place. The
 result includes `sourceLayerIds`, all new root `layerIds`, and `instances` with
 copy indices and root IDs. By default it also includes `layers` with `{layerId,
 geometry}` for each new root, including groups. Optional geometry is prepared

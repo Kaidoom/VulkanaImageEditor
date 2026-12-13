@@ -21,6 +21,8 @@ public:
     [[nodiscard]] std::string_view label() const noexcept override { return label_; }
     [[nodiscard]] std::size_t memoryCost() const noexcept override;
     [[nodiscard]] const LayerSelectionState* layerSelectionAfter(bool undo) const noexcept override;
+    // For callers that target items by ID independently of the editor selection.
+    void clearSelectionHints() noexcept { beforeSelection_.reset(); afterSelection_.reset(); }
 
 private:
     std::string label_;

@@ -57,22 +57,6 @@ std::vector<c::LayerId> selectedIds(const c::Document& document, const QJsonObje
     require(!values.empty(), "At least one layer ID is required");
     return normalize ? document.tree().normalize(values) : values;
 }
-// Explicit MCP targets need not already be selected in the editor. Preserve
-// the user's prior selection when undoing commands built for those targets.
-class SelectionRestoringCommand final : public c::Command {
-public:
-    SelectionRestoringCommand(std::unique_ptr<c::Command> operation, c::LayerSelectionState before)
-        : operation_(std::move(operation)), before_(std::move(before)) {}
-    bool apply(c::Document& doc) override { return operation_->apply(doc); }
-    bool undo(c::Document& doc) override { return operation_->undo(doc); }
-    std::string_view label() const noexcept override { return operation_->label(); }
-    std::size_t memoryCost() const noexcept override { return sizeof(*this) + before_.ids.capacity() * sizeof(c::LayerId) + operation_->memoryCost(); }
-    const c::LayerSelectionState* layerSelectionAfter(bool undo) const noexcept override
-    { return undo ? &before_ : operation_->layerSelectionAfter(false); }
-private:
-    std::unique_ptr<c::Command> operation_;
-    c::LayerSelectionState before_;
-};
 c::LayerSelectionState selection(std::vector<c::LayerId> values)
 {
     const auto primary = values.empty() ? std::optional<c::LayerId>{} : values.back();
@@ -398,7 +382,7 @@ struct LayerCreationPlan {
 struct PreparedLayerCreation {
     c::LayerTree tree;
     std::vector<c::Layer> layers;
-    std::vector<c::LayerId> ids, selected;
+    std::vector<c::LayerId> ids;
     QJsonArray results;
     QJsonObject refs;
 };
@@ -478,7 +462,8 @@ PreparedLayerCreation prepareLayerCreation(const c::Document& document, const QJ
             seen[*current] = true;
         }
     }
-    PreparedLayerCreation prepared{document.tree(), {}, {}, {}, {}, {}};
+    PreparedLayerCreation prepared;
+    prepared.tree = document.tree();
     prepared.layers.reserve(leafCount); prepared.ids.reserve(plans.size());
     for (auto& plan : plans) {
         plan.id = c::makeLayerId(); prepared.ids.push_back(plan.id);
@@ -502,10 +487,6 @@ PreparedLayerCreation prepareLayerCreation(const c::Document& document, const QJ
     catch (const std::invalid_argument& error) {
         throw std::invalid_argument(std::string(batch ? "arguments.layers: " : "arguments.parentId: ") + error.what() + "; maximum hierarchy depth is 64");
     }
-    // Keep input selection order, but select a newly created subtree only once.
-    const auto normalized = prepared.tree.normalize(prepared.ids);
-    for (auto target : prepared.ids)
-        if (std::ranges::find(normalized,target) != normalized.end()) prepared.selected.push_back(target);
     // Every entry, parent/index, graph and aggregate allocation is now admitted.
     // New layers and response geometry stay private until one structural command.
     for (auto& plan : plans) {
@@ -757,26 +738,26 @@ void McpController::registerLayerTools()
             data["adjustments"] = adjustments; data["filters"] = filters;
             return data;
         });
-    add("vulkana_layer_create", "Create an independent raster, text, shape, or adjustment layer and select it. Raster color defaults to transparent; x/y locate the layer-local origin in document pixels. Text styles affect the whole text. New layers go at the top level by default, or into an explicit parent. One undoable action.",
+    add("vulkana_layer_create", "Create an independent raster, text, shape, or adjustment layer without changing selection. Use the returned layerId for edits. Raster color defaults to transparent; x/y locate the layer-local origin in document pixels. Text styles affect the whole text. New layers go at the top level by default, or into an explicit parent. One undoable action.",
         [&] { auto properties = layerCreationProperties(); properties["response"] = geometryResponseSchema(); return properties; }(), {"kind"}, Access::Document,
         [this](const QJsonObject& args) {
             const bool geometry = wantsGeometry(args);
             auto prepared = validateBeforeMutation([&] { return prepareLayerCreation(document(), QJsonArray{args}, false, geometry); });
             const auto target = prepared.ids.front();
-            auto command = validateBeforeMutation([&] { return std::make_unique<c::LayerStructureCommand>("Add layer", document(), std::move(prepared.tree), std::vector<c::LayerId>{}, std::move(prepared.layers), session().layerSelectionState(), selection(prepared.selected)); });
+            auto command = validateBeforeMutation([&] { return std::make_unique<c::LayerStructureCommand>("Add layer", document(), std::move(prepared.tree), std::vector<c::LayerId>{}, std::move(prepared.layers)); });
             const bool applied = execute(std::move(command));
             require(applied, "Layer creation was rejected; no layer was added");
             auto data = result(applied); data["layerId"] = id(target);
             if (geometry) data["geometry"] = prepared.results[0].toObject()["geometry"];
             return data;
         });
-    add("vulkana_layers_create", "Create 1–256 layers and/or folder/group/clipping_group containers atomically with one undo step. Entries use layer_create fields plus optional unique ref and parentRef for a container in the same batch, including forward references. parentId selects an existing container; it cannot be combined with parentRef. Containers have no x/y; children use document pixels. Entries and bottom-first indices are processed in input order. Returns input-order layerIds and refs mapping; response=geometry (default) adds layers with bounds, response=ids skips them. Selects normalized created roots, last in input order primary. Total new raster area: 64 megapixels. Invalid batches add nothing.",
+    add("vulkana_layers_create", "Create 1–256 layers and/or folder/group/clipping_group containers atomically with one undo step. Entries use layer_create fields plus optional unique ref and parentRef for a container in the same batch, including forward references. parentId selects an existing container; it cannot be combined with parentRef. Containers have no x/y; children use document pixels. Entries and bottom-first indices are processed in input order. Returns input-order layerIds and refs mapping; response=geometry (default) adds layers with bounds, response=ids skips them. Preserves the current layer selection. Total new raster area: 64 megapixels. Invalid batches add nothing.",
         {{"layers", array(object(layerCreationProperties(true), {"kind"}), 1, 256)}, {"response", geometryResponseSchema()}}, {"layers"}, Access::Document,
         [this](const QJsonObject& args) {
             const bool geometry = wantsGeometry(args);
             auto prepared = validateBeforeMutation([&] { return prepareLayerCreation(document(), args["layers"].toArray(), true, geometry); });
             const auto targets = prepared.ids;
-            auto command = validateBeforeMutation([&] { return std::make_unique<c::LayerStructureCommand>("Add layers", document(), std::move(prepared.tree), std::vector<c::LayerId>{}, std::move(prepared.layers), session().layerSelectionState(), selection(prepared.selected)); });
+            auto command = validateBeforeMutation([&] { return std::make_unique<c::LayerStructureCommand>("Add layers", document(), std::move(prepared.tree), std::vector<c::LayerId>{}, std::move(prepared.layers)); });
             const bool applied = execute(std::move(command));
             require(applied, "Layer batch was rejected; no layers were added");
             auto data = result(applied); data["layerIds"] = ids(targets); data["refs"] = prepared.refs;
@@ -815,17 +796,27 @@ void McpController::registerLayerTools()
             for (const auto target : targets) removeSubtree(tree, target);
             return result(execute(std::make_unique<c::LayerStructureCommand>("Delete layers", document(), std::move(tree), removed, std::vector<c::Layer>{}, session().layerSelectionState(), selection({}))));
         }, true);
-    add("vulkana_layer_duplicate", "Duplicate explicit layers/containers, preserving typed content and independent raster pixels. New copies become selected. One undoable action.", layersArgument, {"layerIds"}, Access::Document,
-        [this](const QJsonObject& args) { const auto targets = selectedIds(document(), args); auto command = c::duplicateLayerItems(document(), selection(targets)); require(bool(command), "Selected items cannot be duplicated");
-            const bool applied = execute(std::make_unique<SelectionRestoringCommand>(std::move(command), session().layerSelectionState())); auto data = result(applied); data["layerIds"] = ids(session().selectedLayers()); return data; });
+    add("vulkana_layer_duplicate", "Duplicate explicit layers/containers, preserving editable content, independent raster pixels and the current selection. Returns the copies' layerIds. One undoable action.", layersArgument, {"layerIds"}, Access::Document,
+        [this](const QJsonObject& args) {
+            auto command = c::duplicateLayerItems(document(), selection(selectedIds(document(), args)));
+            require(command && command->layerSelectionAfter(false), "Selected items cannot be duplicated");
+            // The editor's duplicate command identifies the new roots in its selection hint.
+            const auto copies = ids(command->layerSelectionAfter(false)->ids);
+            command->clearSelectionHints();
+            const bool applied = execute(std::move(command));
+            require(applied, "Could not duplicate the requested layers");
+            auto data = result(applied);
+            data["layerIds"] = copies;
+            return data;
+        });
     add("vulkana_layer_reparent", "Move items to a parent container or document root. Index is an insertion slot in the original bottom-first sibling order. Omitting parentId means root. One undoable action.",
         {{"layerIds", array(identifier(), 1)}, {"parentId", identifier()}, {"index", integer(0, 4096)}}, {"layerIds", "index"}, Access::Document,
         [this](const QJsonObject& args) { const auto targets = selectedIds(document(), args); auto tree = document().tree(); const auto parent = args.contains("parentId") ? id(args, "parentId") : 0;
             require(tree.children(parent) && std::size_t(args["index"].toInt()) <= tree.children(parent)->size(), "Invalid parent or insertion index");
             for (const auto target : targets) require(target != parent && !tree.isAncestor(target, parent), "Cannot move a container into itself or its descendants");
             const bool moved = tree.reparent(targets, {parent, std::size_t(args["index"].toInt())});
-            return result(moved && execute(std::make_unique<c::LayerStructureCommand>("Reorder layers", document(), std::move(tree), std::vector<c::LayerId>{}, std::vector<c::Layer>{}, session().layerSelectionState(), selection(targets)))); });
-    add("vulkana_layer_group", "Wrap consecutive sibling items in a folder, ordinary group, or clipping group. Clipping uses the bottommost child as its base. Layers keep their document-space positions. Returns the new layerId and logical geometry; response=ids omits geometry.",
+            return result(moved && execute(std::make_unique<c::LayerStructureCommand>("Reorder layers", document(), std::move(tree)))); });
+    add("vulkana_layer_group", "Wrap consecutive sibling items in a folder, ordinary group, or clipping group. Clipping uses the bottommost child as its base. Preserves layer positions and selection. Returns the new layerId and logical geometry; response=ids omits geometry.",
         {{"layerIds", array(identifier(), 1)}, {"kind", choice({"folder", "group", "clipping_group"})}, {"name", layerNameSchema()}, {"response", geometryResponseSchema()}}, {"layerIds", "kind"}, Access::Document,
         [this](const QJsonObject& args) {
             c::LayerId target {};
@@ -845,7 +836,7 @@ void McpController::registerLayerTools()
                 tree.containers.push_back({target, name.toStdString(), kind == "folder" ? c::ContainerKind::Folder : kind == "group" ? c::ContainerKind::Group : c::ContainerKind::ClippingMaskGroup, c::ColorLabel::None, targets});
                 if (wantsGeometry(args))
                     geometry = itemGeometryData(tree, target, [&](c::LayerId child) { return document().layer(child); });
-                return std::make_unique<c::LayerStructureCommand>("Group layers", document(), std::move(tree), std::vector<c::LayerId>{}, std::vector<c::Layer>{}, session().layerSelectionState(), selection({target}));
+                return std::make_unique<c::LayerStructureCommand>("Group layers", document(), std::move(tree));
             });
             const bool applied = execute(std::move(command));
             require(applied, "Grouping could not be committed; query current state before retrying");

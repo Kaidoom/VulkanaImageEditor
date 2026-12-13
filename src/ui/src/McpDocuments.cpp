@@ -132,8 +132,7 @@ void McpController::registerDocumentTools()
             require(bool(loaded), loaded.error);
             if (args.contains("name")) loaded.layer->name = args["name"].toString().toStdString();
             const auto layerId = loaded.layer->id;
-            require(execute(std::make_unique<core::AddLayerCommand>(std::move(*loaded.layer), document().layers().size(), session().activeLayer())), "Could not add image layer");
-            session().setActiveLayer(layerId); changed();
+            require(execute(std::make_unique<core::AddLayerCommand>(std::move(*loaded.layer), document().layers().size())), "Could not add image layer");
             auto data = result(); data["layerId"] = id(layerId); return data;
         });
     add("vulkana_document_save", "Save the active document as a native .vulkana project. Explicit path required; overwrite defaults false. This writes a file and marks the document saved, not an undo action.",
